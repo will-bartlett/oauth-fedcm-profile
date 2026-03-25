@@ -192,6 +192,7 @@ The `params` object is used to carry the PKCE parameters. The `code_challenge` s
             configURL: "https://login.example.com/fedcm.json",
             clientId: "1234",
             params: {
+              requested_token_type: "urn:ietf:params:oauth:token-type:authorization_code",
               code_challenge: "<code_challenge>",
               code_challenge_method: "S256",
             },
@@ -227,7 +228,7 @@ So at this point, write some JavaScript to send this authorization code up to yo
         code: code
       })
     });
-    
+
     const responseData = await response.json();
 
     // responseData will contain whatever your server responded with
@@ -275,6 +276,7 @@ let {token} = await navigator.credentials.get({
       clientId: "1234",
       configURL: "https://login.example.com/fedcm.json",
       params: {
+        requested_token_type: "urn:ietf:params:oauth:token-type:authorization_code",
         code_challenge: "<code_challenge>",
         code_challenge_method: "S256",
         scope: "photos:read photos:write",
@@ -371,6 +373,7 @@ let {token} = await navigator.credentials.get({
       clientId: "1234",
       configURL: "https://login.example.com/fedcm.json",
       params: {
+        requested_token_type: "urn:ietf:params:oauth:token-type:authorization_code",
         scope: "openid",
       }
     },
@@ -380,9 +383,11 @@ let {token} = await navigator.credentials.get({
 
 In this case, the response would still be an authorization code, which the client backend would use at the token endpoint, getting an ID token in the response.
 
-### OpenID Connect response_mode=id_token
+### OpenID Connect with requested_token_type=id_token
 
-If you really wanted to, you could skip the authorization code step and use `response_mode=id_token` to get the ID token in the FedCM response. The `prompt=none` is implied in this request again, since there is no opportunity to insert user interaction in this flow.
+If you really wanted to, you could skip the authorization code step and use `requested_token_type=urn:ietf:params:oauth:token-type:id_token` to get the ID token directly in the FedCM response. The `prompt=none` is implied in this request again, since there is no opportunity to insert user interaction in this flow.
+
+The `requested_token_type` parameter is based on [RFC 8693 (OAuth 2.0 Token Exchange)](https://www.rfc-editor.org/rfc/rfc8693.html), which defines token type identifiers such as `urn:ietf:params:oauth:token-type:id_token`. See the [IANA OAuth URI registry](https://www.iana.org/assignments/oauth-parameters/oauth-parameters.xhtml#uri) for the full list of registered token type identifiers.
 
 ```javascript
 let {token} = await navigator.credentials.get({
@@ -391,8 +396,8 @@ let {token} = await navigator.credentials.get({
       clientId: "1234",
       configURL: "https://login.example.com/fedcm.json",
       params: {
+        requested_token_type: "urn:ietf:params:oauth:token-type:id_token",
         scope: "openid",
-        response_mode: "id_token"
       }
     },
   }
@@ -404,3 +409,59 @@ The `token` variable in JS would be the OpenID Connect ID token.
 The main downside to this approach is that in order to actually do anything with the ID token, you would need to do the full JWT validation wherever the contents of the ID token are consumed. For example, if the browser JS sent the ID token to a backend server, the backend server would need to do full JWT validation of the signature and claims, since the ID token would have come from the untrusted browser request.
 
 In contrast, using the authorization code flow means the backend server receives the ID token in an HTTP response, so it can [skip the JWT signature validation step](https://openid.net/specs/openid-connect-core-1_0.html#IDTokenValidation).
+
+
+## Public Client Profile
+
+For public clients (browser-based applications without a server-side backend), FedCM can be used to obtain access tokens directly, without the indirection of the authorization code. This avoids the need for a second request to the token endpoint to exchange the authorization code.
+
+This is particularly useful for [browser-based applications](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-browser-based-apps) that use the browser-based OAuth client model and retrieve access tokens for calling APIs. Since FedCM does not use redirects, the security concerns around returning tokens via redirects (which led to the deprecation of the implicit grant in OAuth 2.1) do not apply here.
+
+### Requesting an access token directly
+
+To request an access token directly from the FedCM response, use `requested_token_type=urn:ietf:params:oauth:token-type:access_token`:
+
+```javascript
+const identityCredential = await navigator.credentials.get({
+  identity: {
+    context: "signin",
+    providers: [
+      {
+        configURL: "https://login.example.com/fedcm.json",
+        clientId: "1234",
+        params: {
+          requested_token_type: "urn:ietf:params:oauth:token-type:access_token",
+          scope: "photos:read photos:write",
+        },
+      },
+    ]
+  },
+}).catch(e => {
+  console.log("Error", e.message);
+});
+
+// If successful, identityCredential.token will be an OAuth access token
+const accessToken = identityCredential.token;
+```
+
+The IdP's ID assertion endpoint returns the access token directly in the `token` field of the JSON response:
+
+```http
+Content-type: application/json
+Access-Control-Allow-Origin: https://client.example.org
+Access-Control-Allow-Credentials: true
+
+{
+  "token": "<access token>"
+}
+```
+
+The client can then use this access token immediately to call APIs without needing to exchange an authorization code at the token endpoint.
+
+### Security considerations for public clients
+
+As with the authorization code flow described above, this request is effectively equivalent to a `prompt=none` request, meaning the IdP should only grant the requested scopes if the user has previously authorized this client with those scopes.
+
+Since the access token is delivered to the browser JavaScript, the client cannot be authenticated. The IdP should treat this as a public client and apply appropriate policies, such as issuing short-lived access tokens and limiting the scopes available.
+
+Note that unlike the authorization code flow, there is no opportunity for the client's backend server to validate the token origin. This profile is therefore only appropriate for clients that consume the access token directly from the browser.
